@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which "active customer"? A metric definition diff</title>
+<style>
+  :root{--bg:#f6f7fb;--card:#fff;--ink:#141a2e;--mute:#667085;--line:#e4e7ee;--a:#3b5bdb;--b:#d9480f;--ok:#2b8a3e;--warn:#e67700}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+  .wrap{max-width:1180px;margin:auto;padding:28px 28px 56px}
+  h1{font-size:24px;margin:0 0 4px} .sub{color:var(--mute);margin:0 0 20px;max-width:840px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .def h3{margin:0 0 2px;font-size:15px;display:flex;align-items:center;gap:8px}
+  .dot{width:10px;height:10px;border-radius:50%} .A .dot{background:var(--a)} .B .dot{background:var(--b)}
+  .meta{font-size:12px;color:var(--mute);margin-bottom:8px}
+  .badge{font-size:11px;font-weight:700;border-radius:99px;padding:2px 8px;margin-left:auto}
+  .cert{background:#e6f4ea;color:var(--ok)} .draft{background:#fff4e0;color:var(--warn)}
+  textarea{width:100%;height:150px;font:12.5px/1.5 ui-monospace,Menlo,monospace;border:1px solid var(--line);border-radius:10px;padding:10px;resize:vertical}
+  h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);margin:22px 0 10px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  th{font-size:12px;color:var(--mute);font-weight:600}
+  td.A{color:var(--a)} td.B{color:var(--b)}
+  tr.same td{color:var(--mute)} tr.diff td:first-child{font-weight:700}
+  .impact{font-size:13px;color:#7a2e0e;background:#fff3ec;border-radius:8px;padding:2px 8px;display:inline-block}
+  .lineage{display:flex;gap:10px;flex-wrap:wrap}
+  .node{border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px;background:#fff}
+  .node.A{border-left:4px solid var(--a)} .node.B{border-left:4px solid var(--b)}
+  .ask{display:flex;gap:8px} .ask input{flex:1;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:15px}
+  button{background:var(--ink);color:#fff;border:0;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer}
+  .chip{display:inline-block;font-size:12px;border:1px solid var(--line);border-radius:99px;padding:3px 9px;margin:4px 4px 0 0;cursor:pointer;background:#fff}
+  pre{background:#0f1424;color:#dfe6ff;border-radius:10px;padding:12px;font-size:12.5px;white-space:pre-wrap;margin:10px 0 0}
+  .why{margin-top:8px;font-size:14px}
+  @media(max-width:860px){.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Which "active customer"?</h1>
+  <p class="sub">Two teams ship a metric with the same name and different SQL. This page breaks each definition into the parts that change the number (source, grain, filters, window, exclusions), shows which dashboards sit on each one, and shows the context an AI assistant should attach before it answers a question about the metric. Edit either SQL and the diff updates.</p>
+
+  <div class="grid2">
+    <div class="card def A">
+      <h3><span class="dot"></span>Finance: Active Customers <span class="badge cert">Certified</span></h3>
+      <div class="meta">Owner: revenue-ops · used in board reporting</div>
+      <textarea id="sqlA" spellcheck="false"></textarea>
+    </div>
+    <div class="card def B">
+      <h3><span class="dot"></span>Product: Active Customers <span class="badge draft">Draft</span></h3>
+      <div class="meta">Owner: growth-analytics · used in weekly product review</div>
+      <textarea id="sqlB" spellcheck="false"></textarea>
+    </div>
+  </div>
+
+  <h2>What actually differs</h2>
+  <div class="card"><table id="diff"></table></div>
+
+  <h2>Where each one is used</h2>
+  <div class="card"><div class="lineage" id="lineage"></div></div>
+
+  <h2>Ask about the metric</h2>
+  <div class="card">
+    <div class="ask"><input id="q" value="How many active customers did we have last quarter for the board deck?"><button onclick="answer()">Pick definition</button></div>
+    <div>
+      <span class="chip" onclick="setQ(this)">How many active customers did we have last quarter for the board deck?</span>
+      <span class="chip" onclick="setQ(this)">Did weekly active customers drop after the onboarding change?</span>
+      <span class="chip" onclick="setQ(this)">How many active customers are on trial right now?</span>
+    </div>
+    <div id="ans"></div>
+  </div>
+</div>
+<script>
+const DEF_A = `SELECT COUNT(DISTINCT account_id)
+FROM finance.billing_accounts
+WHERE status = 'paying'
+  AND is_test = false
+  AND mrr > 0
+  AND billing_date >= date_trunc('quarter', current_date) - interval '1 quarter'`;
+const DEF_B = `SELECT COUNT(DISTINCT user_id)
+FROM product.events
+WHERE event_name IN ('login', 'query_run')
+  AND is_internal = false
+  AND event_ts >= current_date - interval '28 days'`;
+
+const LINEAGE = {
+  A: ["Board KPI deck (Looker)", "Investor update template", "Net revenue retention model"],
+  B: ["Weekly product review (Mode)", "Onboarding funnel dashboard", "Growth OKR tracker"]
+};
+
+const $ = s => document.querySelector(s);
+function parse(sql){
+  const s = sql.replace(/\s+/g, " ").trim();
+  const grain = (s.match(/count\s*\(\s*distinct\s+([\w.]+)\s*\)/i) || [])[1] || "?";
+  const source = (s.match(/from\s+([\w.]+)/i) || [])[1] || "?";
+  const where = ((s.match(/where\s+(.*)$/i) || [])[1] || "").split(/\s+and\s+/i).map(x => x.trim()).filter(Boolean);
+  const windowF = where.find(w => /interval|date_trunc|current_date|now\(\)/i.test(w));
+  const excl = where.filter(w => /is_test|is_internal|internal|test|sandbox/i.test(w));
+  const filters = where.filter(w => w !== windowF && !excl.includes(w));
+  const win = windowF ? (windowF.match(/interval\s*'([^']+)'/i) || [])[1] || windowF : "none";
+  const isQuarter = windowF && /quarter/i.test(windowF);
+  return {grain, source, filters, excl, win: isQuarter ? "previous calendar quarter onward" : (win === "none" ? "none" : "rolling " + win), activity: filters.find(f => /event|status|mrr|login/i.test(f)) };
+}
+function entity(g){ return /account|customer|org|company/i.test(g) ? "paying account" : /user/i.test(g) ? "individual user" : g; }
+
+function render(){
+  const A = parse($("#sqlA").value), B = parse($("#sqlB").value);
+  window._A = A; window._B = B;
+  const rows = [
+    ["Counts", entity(A.grain) + ` (${A.grain})`, entity(B.grain) + ` (${B.grain})`, "One company with 40 users is 1 here and 40 there."],
+    ["Source", A.source, B.source, "Billing data and product events disagree on trials, refunds and seats."],
+    ["What counts as active", A.filters.join(" AND ") || "anything", B.filters.join(" AND ") || "anything", "Paying vs logged in: free and trial users only show up on the right."],
+    ["Time window", A.win, B.win, "A quarter-based number and a rolling 28-day number move at different times."],
+    ["Excluded", A.excl.join(", ") || "nothing", B.excl.join(", ") || "nothing", "Same intent, different flags: worth checking they mark the same accounts."]
+  ];
+  $("#diff").innerHTML = `<tr><th>Part</th><th>Finance</th><th>Product</th><th>Why the numbers differ</th></tr>` +
+    rows.map(([k, a, b, why]) => { const same = a === b; return `<tr class="${same ? "same" : "diff"}"><td>${k}</td><td class="A">${a}</td><td class="B">${b}</td><td>${same ? "same" : `<span class="impact">${why}</span>`}</td></tr>`; }).join("");
+  $("#lineage").innerHTML = LINEAGE.A.map(n => `<div class="node A">${n}</div>`).join("") + LINEAGE.B.map(n => `<div class="node B">${n}</div>`).join("");
+}
+
+function setQ(el){ $("#q").value = el.textContent; answer(); }
+function answer(){
+  const q = $("#q").value.toLowerCase();
+  const A = window._A, B = window._B;
+  let pick, reason;
+  if (/board|investor|revenue|paying|quarter|finance/.test(q)) { pick = "A"; reason = "The question is about reporting to the board and counts paying accounts by quarter, which is what the certified Finance definition measures."; }
+  else if (/weekly|login|onboarding|engag|drop|feature|usage/.test(q)) { pick = "B"; reason = "The question is about usage over a short rolling window, which is what the Product definition measures. It is still a draft, so the answer should say so."; }
+  else { pick = null; reason = "Neither definition fits cleanly: Finance excludes non-paying accounts and Product counts users, not customers. The assistant should ask which one is meant instead of guessing."; }
+  const d = pick === "A" ? A : pick === "B" ? B : null;
+  const ctx = d ? {
+    metric: "Active Customers", definition: pick === "A" ? "Finance (certified)" : "Product (draft)",
+    counts: entity(d.grain), source: d.source, window: d.win,
+    other_definition: pick === "A" ? "Product's version counts users over 28 days" : "Finance's certified version counts paying accounts by quarter",
+    owner: pick === "A" ? "revenue-ops" : "growth-analytics"
+  } : {metric: "Active Customers", action: "ask a clarifying question", options: ["paying accounts (Finance, certified)", "active users, last 28 days (Product, draft)"]};
+  $("#ans").innerHTML = `<p class="why"><b>${pick ? (pick === "A" ? "Use Finance's definition." : "Use Product's definition.") : "Ask first."}</b> ${reason}</p><pre>${JSON.stringify(ctx, null, 2)}</pre>`;
+}
+
+$("#sqlA").value = DEF_A; $("#sqlB").value = DEF_B;
+$("#sqlA").addEventListener("input", () => { render(); answer(); });
+$("#sqlB").addEventListener("input", () => { render(); answer(); });
+render(); answer();
+</script>
+</body>
+</html>
